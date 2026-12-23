@@ -1,9 +1,13 @@
 package pgxslog_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
+	"regexp"
+	"runtime"
 	"sync"
 	"time"
 
@@ -85,6 +89,7 @@ var _ = Describe("pgxslog unit tests", func() {
 			Expect(cfg.WithPID).To(BeFalse())
 			Expect(cfg.WithConnectionInfo).To(BeFalse())
 			Expect(cfg.WithCaller).To(BeFalse())
+			Expect(cfg.NameRegexp).NotTo(BeNil())
 			Expect(cfg.LoggerFromContext).To(BeNil())
 			Expect(cfg.Filters).To(BeEmpty())
 		})
@@ -153,10 +158,10 @@ var _ = Describe("pgxslog unit tests", func() {
 	})
 
 	// -----------------------------------------------------------------------
-	Describe("NameRegexp", func() {
+	Describe("DefaultConfig().NameRegexp", func() {
 		DescribeTable("matches -- name: comments only at query start",
 			func(input string, matchExpected bool, expectedName string) {
-				match := pgxslog.NameRegexp.FindStringSubmatch(input)
+				match := pgxslog.DefaultConfig().NameRegexp.FindStringSubmatch(input)
 				if matchExpected {
 					Expect(match).To(HaveLen(2))
 					Expect(match[1]).To(Equal(expectedName))
@@ -273,6 +278,20 @@ var _ = Describe("pgxslog unit tests", func() {
 				Expect(handler.records).To(HaveLen(1))
 				Expect(countAttr(handler.records[0], "name")).To(Equal(1))
 				Expect(findAttr(handler.records[0], "name").Value.String()).To(Equal("stmt_1"))
+			})
+
+			It("supports a custom Config.NameRegexp override", func() {
+				cfg := pgxslog.DefaultConfig()
+				cfg.NameRegexp = regexp.MustCompile(`^/\*\s*op:(\w+)\s*\*/`)
+				l := pgxslog.NewWithConfig(slogger, cfg)
+
+				l.Log(context.Background(), tracelog.LogLevelInfo, "Query", map[string]any{
+					"sql": "/* op:ListOrders */ SELECT 1",
+				})
+				Expect(handler.records).To(HaveLen(1))
+				nameAttr := findAttr(handler.records[0], "name")
+				Expect(nameAttr).NotTo(BeNil())
+				Expect(nameAttr.Value.String()).To(Equal("ListOrders"))
 			})
 		})
 
@@ -399,14 +418,17 @@ var _ = Describe("pgxslog unit tests", func() {
 				Expect(handler.records[0].PC).To(BeZero())
 			})
 
-			It("captures PC when WithCaller is true", func() {
+			It("captures caller PC outside pgxslog when WithCaller is true", func() {
 				cfg := pgxslog.DefaultConfig()
 				cfg.WithCaller = true
 				l := pgxslog.NewWithConfig(slogger, cfg)
 
-				l.Log(context.Background(), tracelog.LogLevelInfo, "Connect", nil)
+				l.Log(context.Background(), tracelog.LogLevelInfo, "Query", nil)
 				Expect(handler.records).To(HaveLen(1))
 				Expect(handler.records[0].PC).NotTo(BeZero())
+				fn := runtime.FuncForPC(handler.records[0].PC)
+				Expect(fn).NotTo(BeNil())
+				Expect(fn.Name()).To(ContainSubstring("pgxslog_test"))
 			})
 		})
 
@@ -444,13 +466,13 @@ var _ = Describe("pgxslog unit tests", func() {
 			})
 		})
 
-		It("adds PGX_LOG_LEVEL for LogLevelTrace (level < Debug)", func() {
+		It("adds pgx_log_level for LogLevelTrace (level < Debug)", func() {
 			logger.Log(context.Background(), tracelog.LogLevelTrace, "trace msg", nil)
 			Expect(handler.records).To(HaveLen(1))
-			Expect(findAttr(handler.records[0], "PGX_LOG_LEVEL")).NotTo(BeNil())
+			Expect(findAttr(handler.records[0], "pgx_log_level")).NotTo(BeNil())
 		})
 
-		It("does not add PGX_LOG_LEVEL for Debug/Info/Warn/Error", func() {
+		It("does not add pgx_log_level for Debug/Info/Warn/Error", func() {
 			for _, severity := range []tracelog.LogLevel{
 				tracelog.LogLevelDebug,
 				tracelog.LogLevelInfo,
@@ -460,7 +482,7 @@ var _ = Describe("pgxslog unit tests", func() {
 				handler.Reset()
 				logger.Log(context.Background(), severity, "msg", nil)
 				Expect(handler.records).To(HaveLen(1))
-				Expect(findAttr(handler.records[0], "PGX_LOG_LEVEL")).To(BeNil())
+				Expect(findAttr(handler.records[0], "pgx_log_level")).To(BeNil())
 			}
 		})
 
@@ -484,6 +506,53 @@ var _ = Describe("pgxslog unit tests", func() {
 			})
 			Expect(handler.records).To(HaveLen(1))
 			Expect(findAttr(handler.records[0], "rows_affected")).NotTo(BeNil())
+		})
+
+		It("emits attributes in deterministic sorted key order", func() {
+			logger.Log(context.Background(), tracelog.LogLevelInfo, "Query", map[string]any{
+				"time":       5 * time.Millisecond,
+				"sql":        "SELECT 1",
+				"commandTag": "SELECT 1",
+			})
+			Expect(handler.records).To(HaveLen(1))
+			var keys []string
+			handler.records[0].Attrs(func(a slog.Attr) bool {
+				keys = append(keys, a.Key)
+				return true
+			})
+			Expect(keys).To(Equal([]string{"command_tag", "sql", "time"}))
+		})
+
+		It("clones Config.Filters so caller mutations do not affect Logger", func() {
+			filters := []pgxslog.Filter{pgxslog.AcceptEvent("Query")}
+			cfg := pgxslog.DefaultConfig()
+			cfg.Filters = filters
+			l := pgxslog.NewWithConfig(slogger, cfg)
+
+			filters[0] = pgxslog.IgnoreEvent("Query")
+
+			l.Log(context.Background(), tracelog.LogLevelInfo, "Query", nil)
+			Expect(handler.records).To(HaveLen(1))
+		})
+
+		It("nests attributes under a group when passed logger.WithGroup(\"db\")", func() {
+			var buf bytes.Buffer
+			jsonLogger := slog.New(slog.NewJSONHandler(&buf, nil)).WithGroup("db")
+			l := pgxslog.New(jsonLogger)
+
+			l.Log(context.Background(), tracelog.LogLevelInfo, "Query", map[string]any{
+				"sql":        "-- name: Ping\nSELECT 1",
+				"commandTag": "SELECT 1",
+			})
+
+			var payload map[string]any
+			Expect(json.Unmarshal(buf.Bytes(), &payload)).To(Succeed())
+			Expect(payload["msg"]).To(Equal("Query"))
+			db, ok := payload["db"].(map[string]any)
+			Expect(ok).To(BeTrue())
+			Expect(db["name"]).To(Equal("Ping"))
+			Expect(db["sql"]).To(Equal("-- name: Ping\nSELECT 1"))
+			Expect(db["command_tag"]).To(Equal("SELECT 1"))
 		})
 	})
 })

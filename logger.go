@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -13,8 +14,9 @@ import (
 	"github.com/jackc/pgx/v5/tracelog"
 )
 
-// NameRegexp is a regular expression to extract the operation name from a SQL query.
-var NameRegexp = regexp.MustCompile(`^--\s+name:\s+(\w+)`)
+// defaultNameRegexp is the default regular expression used to extract the
+// operation name from a SQL query comment.
+var defaultNameRegexp = regexp.MustCompile(`^--\s+name:\s+(\w+)`)
 
 var _ tracelog.Logger = (*Logger)(nil)
 
@@ -24,6 +26,11 @@ type Config struct {
 	// If nil or if it returns nil, the logger passed to New/NewWithConfig
 	// (or slog.Default()) is used.
 	LoggerFromContext func(ctx context.Context) *slog.Logger
+
+	// NameRegexp optionally overrides the regular expression used when
+	// WithQueryName is enabled. DefaultConfig sets this to match leading
+	// "-- name: <Name>" SQL comments; if left nil, the same default is used.
+	NameRegexp *regexp.Regexp
 
 	// WithSQL includes the "sql" attribute.
 	WithSQL bool
@@ -50,6 +57,7 @@ type Config struct {
 // as bound arguments, backend PIDs, connection info, and caller stacks are off.
 func DefaultConfig() Config {
 	return Config{
+		NameRegexp:     defaultNameRegexp,
 		WithSQL:        true,
 		WithQueryName:  true,
 		WithCommandTag: true,
@@ -71,6 +79,7 @@ func New(logger *slog.Logger) *Logger {
 // NewWithConfig returns a Logger configured with the given Config.
 // If logger is nil, slog.Default() is used.
 func NewWithConfig(logger *slog.Logger, config Config) *Logger {
+	config.Filters = slices.Clone(config.Filters)
 	return &Logger{
 		logger: logger,
 		config: config,
@@ -109,60 +118,64 @@ func (x *Logger) Log(ctx context.Context, severity tracelog.LogLevel, message st
 
 	var pc uintptr
 	if x.config.WithCaller {
-		var pcs [1]uintptr
-		switch message {
-		case "Query":
-			runtime.Callers(7, pcs[:])
-		case "BatchQuery", "BatchClose":
-			runtime.Callers(6, pcs[:])
-		default:
-			runtime.Callers(4, pcs[:])
-		}
-		pc = pcs[0]
+		pc = callerPC()
 	}
 
-	var attrs []slog.Attr
+	attrs := make([]slog.Attr, 0, len(data)+2)
 	if level < slog.LevelDebug {
-		attrs = append(attrs, slog.Any("PGX_LOG_LEVEL", severity))
+		attrs = append(attrs, slog.Any("pgx_log_level", severity))
 	}
 
-	hasExplicitName := hasNonEmptyString(data, "name")
+	if len(data) > 0 {
+		keys := make([]string, 0, len(data))
+		for k := range data {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
 
-	for k, v := range data {
-		switch k {
-		case "sql":
-			if x.config.WithQueryName && !hasExplicitName {
-				if value, ok := v.(string); ok {
-					if match := NameRegexp.FindStringSubmatch(value); len(match) == 2 {
-						attrs = append(attrs, slog.String("name", match[1]))
+		hasExplicitName := hasNonEmptyString(data, "name")
+		nameRegexp := x.config.NameRegexp
+		if nameRegexp == nil {
+			nameRegexp = defaultNameRegexp
+		}
+
+		for _, k := range keys {
+			v := data[k]
+			switch k {
+			case "sql":
+				if x.config.WithQueryName && !hasExplicitName {
+					if value, ok := v.(string); ok {
+						if match := nameRegexp.FindStringSubmatch(value); len(match) == 2 {
+							attrs = append(attrs, slog.String("name", match[1]))
+						}
 					}
 				}
+				if !x.config.WithSQL {
+					continue
+				}
+			case "args":
+				if !x.config.WithArgs {
+					continue
+				}
+				if args, ok := v.([]any); ok {
+					v = ConvertArgs(args)
+				}
+			case "commandTag", "rowCount", "alreadyPrepared":
+				if !x.config.WithCommandTag {
+					continue
+				}
+			case "pid":
+				if !x.config.WithPID {
+					continue
+				}
+			case "host", "port", "database", "tableName", "columnNames":
+				if !x.config.WithConnectionInfo {
+					continue
+				}
 			}
-			if !x.config.WithSQL {
-				continue
-			}
-		case "args":
-			if !x.config.WithArgs {
-				continue
-			}
-			if args, ok := v.([]any); ok {
-				v = ConvertArgs(args)
-			}
-		case "commandTag", "rowCount", "alreadyPrepared":
-			if !x.config.WithCommandTag {
-				continue
-			}
-		case "pid":
-			if !x.config.WithPID {
-				continue
-			}
-		case "host", "port", "database", "tableName", "columnNames":
-			if !x.config.WithConnectionInfo {
-				continue
-			}
-		}
 
-		attrs = append(attrs, ConvertAttr(k, v))
+			attrs = append(attrs, ConvertAttr(k, v))
+		}
 	}
 
 	record := slog.NewRecord(time.Now(), level, message, pc)
@@ -180,6 +193,34 @@ func (x *Logger) resolveLogger(ctx context.Context) *slog.Logger {
 		return x.logger
 	}
 	return slog.Default()
+}
+
+// callerPC walks the call stack and returns the first PC outside pgxslog and pgx.
+func callerPC() uintptr {
+	var pcs [16]uintptr
+	n := runtime.Callers(3, pcs[:])
+	if n == 0 {
+		return 0
+	}
+
+	frames := runtime.CallersFrames(pcs[:n])
+	for {
+		frame, more := frames.Next()
+		if !isInternalFrame(frame.Function) {
+			return frame.PC
+		}
+		if !more {
+			break
+		}
+	}
+
+	return pcs[0]
+}
+
+func isInternalFrame(fn string) bool {
+	return strings.HasPrefix(fn, "github.com/pgx-contrib/pgxslog.") ||
+		strings.HasPrefix(fn, "github.com/jackc/pgx/v5.") ||
+		strings.HasPrefix(fn, "github.com/jackc/pgx/v5/")
 }
 
 func hasNonEmptyString(data map[string]any, key string) bool {
@@ -228,8 +269,23 @@ func ConvertArgs(args []any) []any {
 	return vc
 }
 
-// ConvertAttr converts the key and value to an attribute.
+// ConvertAttr converts the key and value to a snake_case slog.Attr.
 func ConvertAttr(key string, value any) slog.Attr {
+	switch key {
+	case "sql", "args", "time", "err", "name", "pid", "host", "port", "database":
+		return slog.Any(key, value)
+	case "commandTag":
+		return slog.Any("command_tag", value)
+	case "rowCount":
+		return slog.Any("row_count", value)
+	case "alreadyPrepared":
+		return slog.Any("already_prepared", value)
+	case "tableName":
+		return slog.Any("table_name", value)
+	case "columnNames":
+		return slog.Any("column_names", value)
+	}
+
 	runes := []rune(key)
 	builder := &strings.Builder{}
 
