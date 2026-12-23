@@ -147,6 +147,8 @@ var _ = Describe("pgxslog unit tests", func() {
 				Expect(attr.Value.String()).To(Equal(val))
 			},
 			Entry("all lowercase", "sql", "sql"),
+			Entry("pgx time maps to duration", "time", "duration"),
+			Entry("pgx err maps to error", "err", "error"),
 			Entry("camelCase", "rowsAffected", "rows_affected"),
 			Entry("PascalCase", "Time", "time"),
 			Entry("space separator", "row count", "row_count"),
@@ -226,7 +228,10 @@ var _ = Describe("pgxslog unit tests", func() {
 			Expect(handler.records).To(HaveLen(1))
 			Expect(findAttr(handler.records[0], "query")).To(BeNil())
 			Expect(findAttr(handler.records[0], "sql")).NotTo(BeNil())
-			Expect(findAttr(handler.records[0], "time")).NotTo(BeNil())
+			Expect(findAttr(handler.records[0], "time")).To(BeNil())
+			durAttr := findAttr(handler.records[0], "duration")
+			Expect(durAttr).NotTo(BeNil())
+			Expect(durAttr.Value.Duration()).To(Equal(5 * time.Millisecond))
 			Expect(findAttr(handler.records[0], "command_tag")).NotTo(BeNil())
 		})
 
@@ -304,7 +309,7 @@ var _ = Describe("pgxslog unit tests", func() {
 				})
 				Expect(handler.records).To(HaveLen(1))
 				Expect(findAttr(handler.records[0], "sql")).NotTo(BeNil())
-				Expect(findAttr(handler.records[0], "err")).NotTo(BeNil())
+				Expect(findAttr(handler.records[0], "error")).NotTo(BeNil())
 				Expect(findAttr(handler.records[0], "args")).To(BeNil())
 			})
 
@@ -520,7 +525,25 @@ var _ = Describe("pgxslog unit tests", func() {
 				keys = append(keys, a.Key)
 				return true
 			})
-			Expect(keys).To(Equal([]string{"command_tag", "sql", "time"}))
+			Expect(keys).To(Equal([]string{"command_tag", "sql", "duration"}))
+		})
+
+		It("does not collide with slog top-level time key in flat JSON output", func() {
+			var buf bytes.Buffer
+			jsonLogger := slog.New(slog.NewJSONHandler(&buf, nil))
+			l := pgxslog.New(jsonLogger)
+
+			l.Log(context.Background(), tracelog.LogLevelError, "Query", map[string]any{
+				"sql":  "SELECT 1",
+				"time": 1500 * time.Microsecond,
+				"err":  errors.New("boom"),
+			})
+
+			var payload map[string]any
+			Expect(json.Unmarshal(buf.Bytes(), &payload)).To(Succeed())
+			Expect(payload["time"]).To(BeAssignableToTypeOf(""))
+			Expect(payload["duration"]).To(BeNumerically("==", int64(1500*time.Microsecond)))
+			Expect(payload["error"]).To(Equal("boom"))
 		})
 
 		It("clones Config.Filters so caller mutations do not affect Logger", func() {

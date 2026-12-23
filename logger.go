@@ -270,9 +270,18 @@ func ConvertArgs(args []any) []any {
 }
 
 // ConvertAttr converts the key and value to a snake_case slog.Attr.
+// pgx's "time" key is mapped to "duration" to avoid colliding with slog's
+// top-level "time" timestamp key, and "err" is mapped to "error".
 func ConvertAttr(key string, value any) slog.Attr {
 	switch key {
-	case "sql", "args", "time", "err", "name", "pid", "host", "port", "database":
+	case "time":
+		if d, ok := value.(time.Duration); ok {
+			return slog.Duration("duration", d)
+		}
+		return slog.Any("duration", value)
+	case "err":
+		return slog.Any("error", value)
+	case "sql", "args", "name", "pid", "host", "port", "database":
 		return slog.Any(key, value)
 	case "commandTag":
 		return slog.Any("command_tag", value)
