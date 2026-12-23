@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"reflect"
-	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -14,110 +13,54 @@ import (
 	"github.com/jackc/pgx/v5/tracelog"
 )
 
-// defaultNameRegexp is the default regular expression used to extract the
-// operation name from a SQL query comment.
-var defaultNameRegexp = regexp.MustCompile(`^--\s+name:\s+(\w+)`)
-
 var _ tracelog.Logger = (*Logger)(nil)
 
-// Config configures what pgxslog logs and how events are filtered.
-type Config struct {
-	// LoggerFromContext optionally resolves a per-call *slog.Logger from ctx.
-	// If nil or if it returns nil, the logger passed to New/NewWithConfig
-	// (or slog.Default()) is used.
-	LoggerFromContext func(ctx context.Context) *slog.Logger
-
-	// NameRegexp optionally overrides the regular expression used when
-	// WithQueryName is enabled. DefaultConfig sets this to match leading
-	// "-- name: <Name>" SQL comments; if left nil, the same default is used.
-	NameRegexp *regexp.Regexp
-
-	// WithSQL includes the "sql" attribute.
-	WithSQL bool
-	// WithArgs includes bound query arguments ("args"), with pointers dereferenced.
-	WithArgs bool
-	// WithQueryName extracts the "name" attribute from "-- name: <Name>" SQL comments.
-	WithQueryName bool
-	// WithCommandTag includes execution result metadata ("command_tag", "row_count", "already_prepared").
-	WithCommandTag bool
-	// WithPID includes the PostgreSQL backend process ID ("pid").
-	WithPID bool
-	// WithConnectionInfo includes connection and copy metadata ("host", "port", "database", "table_name", "column_names").
-	WithConnectionInfo bool
-	// WithCaller captures the caller PC via runtime.Callers for handlers with AddSource enabled.
-	WithCaller bool
-
-	// Filters control whether an event is logged. Every filter must return true
-	// for the event to be emitted.
-	Filters []Filter
-}
-
-// DefaultConfig returns a Config with safe defaults: SQL, extracted query names,
-// and command tags are logged, while potentially sensitive or noisy fields such
-// as bound arguments, backend PIDs, connection info, and caller stacks are off.
-func DefaultConfig() Config {
-	return Config{
-		NameRegexp:     defaultNameRegexp,
-		WithSQL:        true,
-		WithQueryName:  true,
-		WithCommandTag: true,
-	}
-}
-
-// Logger is a tracelog.Logger that routes pgx events to a slog.Logger.
+// Logger is a [tracelog.Logger] that routes pgx events to a [*slog.Logger].
 type Logger struct {
-	logger *slog.Logger
-	config Config
+	config *config
 }
 
-// New returns a Logger configured with DefaultConfig.
-// If logger is nil, slog.Default() is used.
-func New(logger *slog.Logger) *Logger {
-	return NewWithConfig(logger, DefaultConfig())
-}
-
-// NewWithConfig returns a Logger configured with the given Config.
-// If logger is nil, slog.Default() is used.
-func NewWithConfig(logger *slog.Logger, config Config) *Logger {
-	config.Filters = slices.Clone(config.Filters)
+// New returns a [Logger] configured with the given options.
+// With no options, it logs to [slog.Default] with SQL, extracted query names,
+// and command tags enabled, and sensitive/noisy fields disabled.
+func New(opts ...Option) *Logger {
 	return &Logger{
-		logger: logger,
-		config: config,
+		config: newConfig(opts...),
 	}
 }
 
-// NewWithFilters returns a Logger configured with DefaultConfig and the given Filters.
-// If logger is nil, slog.Default() is used.
-func NewWithFilters(logger *slog.Logger, filters ...Filter) *Logger {
-	cfg := DefaultConfig()
-	cfg.Filters = filters
-	return NewWithConfig(logger, cfg)
+func (x *Logger) cfg() *config {
+	if x.config != nil {
+		return x.config
+	}
+	return defaultConfig
 }
 
-// Log implements tracelog.Logger.
+// Log implements [tracelog.Logger].
 func (x *Logger) Log(ctx context.Context, severity tracelog.LogLevel, message string, data map[string]any) {
+	cfg := x.cfg()
 	level := ConvertSeverity(severity)
 
-	logger := x.resolveLogger(ctx)
+	logger := x.resolveLogger(ctx, cfg)
 	if !logger.Enabled(ctx, level) {
 		return
 	}
 
-	if len(x.config.Filters) > 0 {
+	if len(cfg.filters) > 0 {
 		event := Event{
 			Level:   severity,
 			Message: message,
 			Data:    data,
 		}
-		for _, filter := range x.config.Filters {
-			if filter != nil && !filter(ctx, event) {
+		for _, filter := range cfg.filters {
+			if !filter(ctx, event) {
 				return
 			}
 		}
 	}
 
 	var pc uintptr
-	if x.config.WithCaller {
+	if cfg.withCaller {
 		pc = callerPC()
 	}
 
@@ -134,42 +77,38 @@ func (x *Logger) Log(ctx context.Context, severity tracelog.LogLevel, message st
 		slices.Sort(keys)
 
 		hasExplicitName := hasNonEmptyString(data, "name")
-		nameRegexp := x.config.NameRegexp
-		if nameRegexp == nil {
-			nameRegexp = defaultNameRegexp
-		}
 
 		for _, k := range keys {
 			v := data[k]
 			switch k {
 			case "sql":
-				if x.config.WithQueryName && !hasExplicitName {
+				if cfg.withQueryName && !hasExplicitName {
 					if value, ok := v.(string); ok {
-						if match := nameRegexp.FindStringSubmatch(value); len(match) == 2 {
+						if match := cfg.nameRegexp.FindStringSubmatch(value); len(match) == 2 {
 							attrs = append(attrs, slog.String("name", match[1]))
 						}
 					}
 				}
-				if !x.config.WithSQL {
+				if !cfg.withSQL {
 					continue
 				}
 			case "args":
-				if !x.config.WithArgs {
+				if !cfg.withArgs {
 					continue
 				}
 				if args, ok := v.([]any); ok {
 					v = ConvertArgs(args)
 				}
 			case "commandTag", "rowCount", "alreadyPrepared":
-				if !x.config.WithCommandTag {
+				if !cfg.withCommandTag {
 					continue
 				}
 			case "pid":
-				if !x.config.WithPID {
+				if !cfg.withPID {
 					continue
 				}
 			case "host", "port", "database", "tableName", "columnNames":
-				if !x.config.WithConnectionInfo {
+				if !cfg.withConnectionInfo {
 					continue
 				}
 			}
@@ -183,14 +122,14 @@ func (x *Logger) Log(ctx context.Context, severity tracelog.LogLevel, message st
 	_ = logger.Handler().Handle(ctx, record)
 }
 
-func (x *Logger) resolveLogger(ctx context.Context) *slog.Logger {
-	if x.config.LoggerFromContext != nil {
-		if logger := x.config.LoggerFromContext(ctx); logger != nil {
+func (x *Logger) resolveLogger(ctx context.Context, cfg *config) *slog.Logger {
+	if cfg.loggerFromContext != nil {
+		if logger := cfg.loggerFromContext(ctx); logger != nil {
 			return logger
 		}
 	}
-	if x.logger != nil {
-		return x.logger
+	if cfg.logger != nil {
+		return cfg.logger
 	}
 	return slog.Default()
 }
@@ -224,14 +163,11 @@ func isInternalFrame(fn string) bool {
 }
 
 func hasNonEmptyString(data map[string]any, key string) bool {
-	if data == nil {
-		return false
-	}
 	s, ok := data[key].(string)
 	return ok && s != ""
 }
 
-// ConvertSeverity converts the severity to a slog.Level.
+// ConvertSeverity converts the severity to a [slog.Level].
 func ConvertSeverity(severity tracelog.LogLevel) slog.Level {
 	level := slog.LevelDebug - slog.Level(severity)
 
@@ -269,7 +205,7 @@ func ConvertArgs(args []any) []any {
 	return vc
 }
 
-// ConvertAttr converts the key and value to a snake_case slog.Attr.
+// ConvertAttr converts the key and value to a snake_case [slog.Attr].
 // pgx's "time" key is mapped to "duration" to avoid colliding with slog's
 // top-level "time" timestamp key, and "err" is mapped to "error".
 func ConvertAttr(key string, value any) slog.Attr {

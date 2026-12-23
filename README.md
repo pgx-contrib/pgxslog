@@ -10,7 +10,7 @@
 `Logger` is a [`log/slog`](https://pkg.go.dev/log/slog) adapter for [pgx v5](https://github.com/jackc/pgx)
 that routes database events through the standard structured logging pipeline.
 Assign it to `tracelog.TraceLog` and control exactly which fields and events are
-logged using `Config` (`With*` flags) and `Filters`.
+logged using functional `Option`s (`With*`, `Accept*`, `Ignore*`).
 
 ## Installation
 
@@ -22,11 +22,11 @@ go get github.com/pgx-contrib/pgxslog
 
 ### Basic connection pool
 
-`pgxslog.New` uses `DefaultConfig()`, which emits flat snake_case attributes
-with `WithSQL`, `WithQueryName`, and `WithCommandTag` enabled, while keeping
-sensitive or noisy fields (`WithArgs`, `WithPID`, `WithConnectionInfo`,
-`WithCaller`) off by default. Use `logger.WithGroup("db")` if you want nested
-attributes.
+`pgxslog.New` emits flat snake_case attributes (mapping pgx's `time` to
+`duration` and `err` to `error`) with `WithSQL`, `WithQueryName`, and
+`WithCommandTag` enabled by default, while keeping sensitive or noisy fields
+(`WithArgs`, `WithPID`, `WithConnectionInfo`, `WithCaller`) off. Use
+`logger.WithGroup("db")` if you want nested attributes.
 
 ```go
 config, err := pgxpool.ParseConfig(os.Getenv("PGX_DATABASE_URL"))
@@ -35,7 +35,9 @@ if err != nil {
 }
 
 config.ConnConfig.Tracer = &tracelog.TraceLog{
-    Logger:   pgxslog.New(slog.Default().WithGroup("db")),
+    Logger: pgxslog.New(
+        pgxslog.WithLogger(slog.Default().WithGroup("db")),
+    ),
     LogLevel: tracelog.LogLevelInfo,
 }
 
@@ -46,66 +48,55 @@ if err != nil {
 defer pool.Close()
 ```
 
-### Customizing what is logged (`Config` and `With*` flags)
+### Customizing what is logged (`With*` options)
 
-Start from `DefaultConfig()` or build a `Config` directly with `NewWithConfig`:
+Pass any combination of `Option`s to `pgxslog.New`:
 
 ```go
-cfg := pgxslog.DefaultConfig()
-cfg.WithArgs = true
-cfg.WithPID = true
-cfg.WithConnectionInfo = true
-cfg.Filters = []pgxslog.Filter{
-    pgxslog.IgnoreEvent("Acquire", "Release"),
-    pgxslog.IgnoreSQLContains("SELECT 1"),
-}
-
 config.ConnConfig.Tracer = &tracelog.TraceLog{
-    Logger:   pgxslog.NewWithConfig(slog.Default().WithGroup("db"), cfg),
+    Logger: pgxslog.New(
+        pgxslog.WithLogger(slog.Default().WithGroup("db")),
+        pgxslog.WithArgs(true),
+        pgxslog.WithPID(true),
+        pgxslog.WithConnectionInfo(true),
+        pgxslog.IgnoreEvent("Acquire", "Release"),
+        pgxslog.IgnoreSQLContains("SELECT 1"),
+    ),
     LogLevel: tracelog.LogLevelInfo,
 }
 ```
 
-Available `With*` flags:
+Available field options:
 
-| Flag | Default | Controls |
+| Option | Default | Controls |
 |---|---|---|
-| `WithSQL` | `true` | `sql` query text |
-| `WithQueryName` | `true` | `name` extracted from `-- name: <Name>` SQL comments |
-| `WithCommandTag` | `true` | `command_tag`, `row_count`, `already_prepared` |
-| `WithArgs` | `false` | bound `args` (with pointer values dereferenced) |
-| `WithPID` | `false` | PostgreSQL backend `pid` |
-| `WithConnectionInfo` | `false` | `host`, `port`, `database`, `table_name`, `column_names` |
-| `WithCaller` | `false` | caller PC via `runtime.Callers` for `AddSource` handlers |
+| `WithSQL(bool)` | `true` | `sql` query text |
+| `WithQueryName(bool)` | `true` | `name` extracted from `-- name: <Name>` SQL comments |
+| `WithCommandTag(bool)` | `true` | `command_tag`, `row_count`, `already_prepared` |
+| `WithArgs(bool)` | `false` | bound `args` (with pointer values dereferenced) |
+| `WithPID(bool)` | `false` | PostgreSQL backend `pid` |
+| `WithConnectionInfo(bool)` | `false` | `host`, `port`, `database`, `table_name`, `column_names` |
+| `WithCaller(bool)` | `false` | caller PC via `runtime.Callers` for `AddSource` handlers |
+
+Additional configuration options:
+- `WithLogger(*slog.Logger)` — base logger (defaults to `slog.Default()`).
+- `WithLoggerFromContext(func(context.Context) *slog.Logger)` — per-call logger resolution (e.g., `ogenslog.GetLogger`).
+- `WithNameRegexp(*regexp.Regexp)` — custom SQL comment name extractor.
 
 ### Filtering events
 
-Use `NewWithFilters` or `Config.Filters` to control which events are logged:
+Filter options compose directly in `pgxslog.New`:
 
 ```go
-logger := pgxslog.NewWithFilters(
-    slog.Default(),
+logger := pgxslog.New(
     pgxslog.IgnoreEvent("Acquire", "Release"),
     pgxslog.AcceptMinDuration(100*time.Millisecond),
 )
 ```
 
-Built-in filters: `Accept`, `Ignore`, `AcceptEvent`, `IgnoreEvent`,
-`AcceptError`, `IgnoreError`, `AcceptMinDuration`, `IgnoreSQLContains`.
-
-### Per-request logger via context
-
-If your application stores a request-scoped `*slog.Logger` in `context.Context`,
-provide `LoggerFromContext`:
-
-```go
-cfg := pgxslog.DefaultConfig()
-cfg.LoggerFromContext = func(ctx context.Context) *slog.Logger {
-    return myctx.Logger(ctx)
-}
-
-logger := pgxslog.NewWithConfig(slog.Default(), cfg)
-```
+Built-in filter options: `WithFilter`, `Accept`, `Ignore`, `AcceptEvent`,
+`IgnoreEvent`, `AcceptError`, `IgnoreError`, `AcceptMinDuration`,
+`IgnoreSQLContains`.
 
 ## Development
 

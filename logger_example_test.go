@@ -24,7 +24,9 @@ func ExampleNew() {
 	}
 
 	config.ConnConfig.Tracer = &tracelog.TraceLog{
-		Logger:   pgxslog.New(slog.Default().WithGroup("db")),
+		Logger: pgxslog.New(
+			pgxslog.WithLogger(slog.Default().WithGroup("db")),
+		),
 		LogLevel: tracelog.LogLevelTrace,
 	}
 

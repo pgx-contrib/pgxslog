@@ -24,8 +24,8 @@ var _ = Describe("Filters", func() {
 	})
 
 	It("supports Accept and Ignore custom filters", func() {
-		l := pgxslog.NewWithFilters(
-			slogger,
+		l := pgxslog.New(
+			pgxslog.WithLogger(slogger),
 			pgxslog.Accept(func(_ context.Context, e pgxslog.Event) bool {
 				return e.Level <= tracelog.LogLevelInfo
 			}),
@@ -43,7 +43,10 @@ var _ = Describe("Filters", func() {
 	})
 
 	It("supports AcceptEvent", func() {
-		l := pgxslog.NewWithFilters(slogger, pgxslog.AcceptEvent("Query", "BatchQuery"))
+		l := pgxslog.New(
+			pgxslog.WithLogger(slogger),
+			pgxslog.AcceptEvent("Query", "BatchQuery"),
+		)
 
 		l.Log(context.Background(), tracelog.LogLevelInfo, "Connect", nil)
 		l.Log(context.Background(), tracelog.LogLevelInfo, "Query", nil)
@@ -53,7 +56,10 @@ var _ = Describe("Filters", func() {
 	})
 
 	It("supports IgnoreEvent", func() {
-		l := pgxslog.NewWithFilters(slogger, pgxslog.IgnoreEvent("Acquire", "Release"))
+		l := pgxslog.New(
+			pgxslog.WithLogger(slogger),
+			pgxslog.IgnoreEvent("Acquire", "Release"),
+		)
 
 		l.Log(context.Background(), tracelog.LogLevelDebug, "Acquire", nil)
 		l.Log(context.Background(), tracelog.LogLevelDebug, "Release", nil)
@@ -64,14 +70,20 @@ var _ = Describe("Filters", func() {
 	})
 
 	It("supports AcceptError and IgnoreError", func() {
-		errLogger := pgxslog.NewWithFilters(slogger, pgxslog.AcceptError())
+		errLogger := pgxslog.New(
+			pgxslog.WithLogger(slogger),
+			pgxslog.AcceptError(),
+		)
 		errLogger.Log(context.Background(), tracelog.LogLevelInfo, "Query", map[string]any{"sql": "SELECT 1"})
 		errLogger.Log(context.Background(), tracelog.LogLevelError, "Query", map[string]any{"err": errors.New("boom")})
 		Expect(handler.records).To(HaveLen(1))
 		Expect(handler.records[0].Level).To(Equal(slog.LevelError))
 
 		handler.Reset()
-		okLogger := pgxslog.NewWithFilters(slogger, pgxslog.IgnoreError())
+		okLogger := pgxslog.New(
+			pgxslog.WithLogger(slogger),
+			pgxslog.IgnoreError(),
+		)
 		okLogger.Log(context.Background(), tracelog.LogLevelInfo, "Query", map[string]any{"sql": "SELECT 1"})
 		okLogger.Log(context.Background(), tracelog.LogLevelError, "Query", map[string]any{"err": errors.New("boom")})
 		Expect(handler.records).To(HaveLen(1))
@@ -79,7 +91,10 @@ var _ = Describe("Filters", func() {
 	})
 
 	It("supports AcceptMinDuration for slow query logging", func() {
-		l := pgxslog.NewWithFilters(slogger, pgxslog.AcceptMinDuration(100*time.Millisecond))
+		l := pgxslog.New(
+			pgxslog.WithLogger(slogger),
+			pgxslog.AcceptMinDuration(100*time.Millisecond),
+		)
 
 		l.Log(context.Background(), tracelog.LogLevelInfo, "Release", nil)
 		l.Log(context.Background(), tracelog.LogLevelInfo, "Query", map[string]any{"time": 20 * time.Millisecond})
@@ -90,7 +105,10 @@ var _ = Describe("Filters", func() {
 	})
 
 	It("supports IgnoreSQLContains without suppressing non-SQL events", func() {
-		l := pgxslog.NewWithFilters(slogger, pgxslog.IgnoreSQLContains("SELECT 1", "pg_stat"))
+		l := pgxslog.New(
+			pgxslog.WithLogger(slogger),
+			pgxslog.IgnoreSQLContains("SELECT 1", "pg_stat"),
+		)
 
 		l.Log(context.Background(), tracelog.LogLevelInfo, "Query", map[string]any{"sql": "SELECT 1"})
 		l.Log(context.Background(), tracelog.LogLevelInfo, "Query", map[string]any{"sql": "SELECT * FROM pg_stat_activity"})
@@ -102,8 +120,13 @@ var _ = Describe("Filters", func() {
 		Expect(handler.records[1].Message).To(Equal("Connect"))
 	})
 
-	It("safely ignores nil entries in Filters", func() {
-		l := pgxslog.NewWithFilters(slogger, nil, pgxslog.AcceptEvent("Query"))
+	It("safely ignores nil filter functions", func() {
+		l := pgxslog.New(
+			pgxslog.WithLogger(slogger),
+			pgxslog.WithFilter(nil),
+			pgxslog.Ignore(nil),
+			pgxslog.AcceptEvent("Query"),
+		)
 		l.Log(context.Background(), tracelog.LogLevelInfo, "Query", nil)
 		Expect(handler.records).To(HaveLen(1))
 	})
