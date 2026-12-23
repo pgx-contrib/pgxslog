@@ -120,6 +120,25 @@ var _ = Describe("Filters", func() {
 		Expect(handler.records[1].Message).To(Equal("Connect"))
 	})
 
+	It("ignores empty patterns in IgnoreSQLContains", func() {
+		l := pgxslog.New(
+			pgxslog.WithLogger(slogger),
+			pgxslog.IgnoreSQLContains(""),
+		)
+
+		l.Log(context.Background(), tracelog.LogLevelInfo, "Query", map[string]any{"sql": "SELECT * FROM users"})
+		Expect(handler.records).To(HaveLen(1))
+
+		handler.Reset()
+		mixed := pgxslog.New(
+			pgxslog.WithLogger(slogger),
+			pgxslog.IgnoreSQLContains("", "pg_stat"),
+		)
+		mixed.Log(context.Background(), tracelog.LogLevelInfo, "Query", map[string]any{"sql": "SELECT * FROM users"})
+		mixed.Log(context.Background(), tracelog.LogLevelInfo, "Query", map[string]any{"sql": "SELECT * FROM pg_stat_activity"})
+		Expect(handler.records).To(HaveLen(1))
+	})
+
 	It("safely ignores nil filter functions", func() {
 		l := pgxslog.New(
 			pgxslog.WithLogger(slogger),

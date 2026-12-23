@@ -1,3 +1,5 @@
+// Package pgxslog provides a [tracelog.Logger] implementation that routes pgx v5
+// query and connection events to Go's standard [log/slog] logger.
 package pgxslog
 
 import (
@@ -38,6 +40,10 @@ func (x *Logger) cfg() *config {
 
 // Log implements [tracelog.Logger].
 func (x *Logger) Log(ctx context.Context, severity tracelog.LogLevel, message string, data map[string]any) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
 	cfg := x.cfg()
 	level := ConvertSeverity(severity)
 
@@ -77,17 +83,27 @@ func (x *Logger) Log(ctx context.Context, severity tracelog.LogLevel, message st
 		slices.Sort(keys)
 
 		hasExplicitName := hasNonEmptyString(data, "name")
+		var extractedName string
+		if cfg.withQueryName && !hasExplicitName {
+			if value, ok := data["sql"].(string); ok {
+				if match := cfg.nameRegexp.FindStringSubmatch(value); len(match) >= 2 && match[1] != "" {
+					extractedName = match[1]
+				}
+			}
+		}
 
 		for _, k := range keys {
 			v := data[k]
 			switch k {
-			case "sql":
-				if cfg.withQueryName && !hasExplicitName {
-					if value, ok := v.(string); ok {
-						if match := cfg.nameRegexp.FindStringSubmatch(value); len(match) == 2 {
-							attrs = append(attrs, slog.String("name", match[1]))
-						}
+			case "name":
+				if extractedName != "" {
+					if s, ok := v.(string); ok && s == "" {
+						continue
 					}
+				}
+			case "sql":
+				if extractedName != "" {
+					attrs = append(attrs, slog.String("name", extractedName))
 				}
 				if !cfg.withSQL {
 					continue
@@ -153,13 +169,15 @@ func callerPC() uintptr {
 		}
 	}
 
-	return pcs[0]
+	return 0
 }
 
 func isInternalFrame(fn string) bool {
 	return strings.HasPrefix(fn, "github.com/pgx-contrib/pgxslog.") ||
 		strings.HasPrefix(fn, "github.com/jackc/pgx/v5.") ||
-		strings.HasPrefix(fn, "github.com/jackc/pgx/v5/")
+		strings.HasPrefix(fn, "github.com/jackc/pgx/v5/") ||
+		strings.HasPrefix(fn, "github.com/jackc/puddle/v2.") ||
+		strings.HasPrefix(fn, "github.com/jackc/puddle/v2/")
 }
 
 func hasNonEmptyString(data map[string]any, key string) bool {
@@ -185,17 +203,24 @@ func ConvertSeverity(severity tracelog.LogLevel) slog.Level {
 	return level
 }
 
-// ConvertArgs converts the arguments to a collection of interfaces.
+// ConvertArgs converts the arguments to a collection of interfaces,
+// dereferencing pointer values.
 func ConvertArgs(args []any) []any {
-	var vc []any
+	if len(args) == 0 {
+		return nil
+	}
 
+	vc := make([]any, 0, len(args))
 	for _, value := range args {
 		vref := reflect.ValueOf(value)
-		vref = reflect.Indirect(vref)
+		for vref.Kind() == reflect.Pointer {
+			if vref.IsNil() {
+				break
+			}
+			vref = vref.Elem()
+		}
 		switch {
-		case !vref.IsValid():
-			vc = append(vc, value)
-		case !vref.CanInterface():
+		case !vref.IsValid() || !vref.CanInterface():
 			vc = append(vc, value)
 		default:
 			vc = append(vc, vref.Interface())
