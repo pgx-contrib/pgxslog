@@ -3,6 +3,7 @@ package pgxslog_test
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 
 	"github.com/jackc/pgx/v5"
@@ -11,7 +12,7 @@ import (
 	"github.com/pgx-contrib/pgxslog"
 )
 
-func ExampleLogger() {
+func ExampleNew() {
 	url := os.Getenv("PGX_DATABASE_URL")
 	if url == "" {
 		return
@@ -23,7 +24,7 @@ func ExampleLogger() {
 	}
 
 	config.ConnConfig.Tracer = &tracelog.TraceLog{
-		Logger:   &pgxslog.Logger{},
+		Logger:   pgxslog.New(slog.Default().WithGroup("db")),
 		LogLevel: tracelog.LogLevelTrace,
 	}
 
@@ -37,10 +38,8 @@ func ExampleLogger() {
 	if err != nil {
 		panic(err)
 	}
-	// close the rows
 	defer rows.Close()
 
-	// Customer struct must be defined
 	type Customer struct {
 		FirstName string `db:"first_name"`
 		LastName  string `db:"last_name"`
