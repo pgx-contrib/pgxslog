@@ -114,6 +114,24 @@ var _ = Describe("pgxslog unit tests", func() {
 			Expect(result).To(ConsistOf("hello", 42, true))
 		})
 
+		It("dereferences multi-level pointers to the underlying value", func() {
+			n := 42
+			p := &n
+			pp := &p
+			result := pgxslog.ConvertArgs([]any{pp})
+			Expect(result).To(HaveLen(1))
+			Expect(result[0]).To(Equal(42))
+		})
+
+		It("handles a pointer to a nil pointer without panicking", func() {
+			var p *int
+			pp := &p
+			result := pgxslog.ConvertArgs([]any{pp, nil})
+			Expect(result).To(HaveLen(2))
+			Expect(result[0]).To(Equal(p))
+			Expect(result[1]).To(BeNil())
+		})
+
 		It("returns nil for an empty slice", func() {
 			result := pgxslog.ConvertArgs([]any{})
 			Expect(result).To(BeNil())
@@ -272,15 +290,35 @@ var _ = Describe("pgxslog unit tests", func() {
 				Expect(findAttr(handler.records[0], "name").Value.String()).To(Equal("stmt_1"))
 			})
 
-			It("supports a custom WithNameRegexp override and ignores nil", func() {
+			It("does not duplicate name on unnamed Prepare with empty name and SQL comment", func() {
+				logger.Log(context.Background(), tracelog.LogLevelInfo, "Prepare", map[string]any{
+					"name": "",
+					"sql":  "-- name: FindUser\nSELECT 1",
+				})
+				Expect(handler.records).To(HaveLen(1))
+				Expect(countAttr(handler.records[0], "name")).To(Equal(1))
+				Expect(findAttr(handler.records[0], "name").Value.String()).To(Equal("FindUser"))
+			})
+
+			It("extracts name when SQL has leading whitespace and newlines", func() {
+				logger.Log(context.Background(), tracelog.LogLevelInfo, "Query", map[string]any{
+					"sql": "\n  -- name: FindUser\nSELECT 1",
+				})
+				Expect(handler.records).To(HaveLen(1))
+				nameAttr := findAttr(handler.records[0], "name")
+				Expect(nameAttr).NotTo(BeNil())
+				Expect(nameAttr.Value.String()).To(Equal("FindUser"))
+			})
+
+			It("supports a custom WithNameRegexp override with multiple capture groups and ignores nil", func() {
 				l := pgxslog.New(
 					pgxslog.WithLogger(slogger),
-					pgxslog.WithNameRegexp(regexp.MustCompile(`^/\*\s*op:(\w+)\s*\*/`)),
+					pgxslog.WithNameRegexp(regexp.MustCompile(`^/\*\s*op:(\w+)(?:\s+tag:(\w+))?\s*\*/`)),
 					pgxslog.WithNameRegexp(nil),
 				)
 
 				l.Log(context.Background(), tracelog.LogLevelInfo, "Query", map[string]any{
-					"sql": "/* op:ListOrders */ SELECT 1",
+					"sql": "/* op:ListOrders tag:v2 */ SELECT 1",
 				})
 				Expect(handler.records).To(HaveLen(1))
 				nameAttr := findAttr(handler.records[0], "name")
@@ -501,6 +539,62 @@ var _ = Describe("pgxslog unit tests", func() {
 				logger.Log(context.Background(), tracelog.LogLevelInfo, "nil data", nil)
 			}).NotTo(Panic())
 			Expect(handler.records).To(HaveLen(1))
+		})
+
+		It("normalizes a nil context to context.Background()", func() {
+			var (
+				ctxInResolver context.Context
+				ctxInFilter   context.Context
+				nilCtx        context.Context
+			)
+			l := pgxslog.New(
+				pgxslog.WithLogger(slogger),
+				pgxslog.WithLoggerFromContext(func(ctx context.Context) *slog.Logger {
+					ctxInResolver = ctx
+					return nil
+				}),
+				pgxslog.WithFilter(func(ctx context.Context, _ pgxslog.Event) bool {
+					ctxInFilter = ctx
+					return true
+				}),
+			)
+
+			Expect(func() {
+				l.Log(nilCtx, tracelog.LogLevelInfo, "Query", map[string]any{"sql": "SELECT 1"})
+			}).NotTo(Panic())
+			Expect(ctxInResolver).NotTo(BeNil())
+			Expect(ctxInFilter).NotTo(BeNil())
+			Expect(handler.records).To(HaveLen(1))
+		})
+
+		It("is safe for concurrent Log calls", func() {
+			l := pgxslog.New(
+				pgxslog.WithLogger(slogger),
+				pgxslog.WithArgs(true),
+				pgxslog.WithCaller(true),
+			)
+
+			const goroutines = 16
+			const iterations = 25
+			var wg sync.WaitGroup
+			wg.Add(goroutines)
+			for i := range goroutines {
+				go func(id int) {
+					defer wg.Done()
+					for range iterations {
+						n := id
+						l.Log(context.Background(), tracelog.LogLevelInfo, "Query", map[string]any{
+							"sql":        "-- name: ConcurrentQuery\nSELECT $1",
+							"args":       []any{&n},
+							"time":       time.Millisecond,
+							"commandTag": "SELECT 1",
+						})
+					}
+				}(i)
+			}
+			wg.Wait()
+
+			Expect(handler.records).To(HaveLen(goroutines * iterations))
 		})
 
 		It("converts camelCase custom data map keys to snake_case", func() {

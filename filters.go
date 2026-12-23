@@ -10,6 +10,9 @@ import (
 )
 
 // Event represents a pgx tracelog event passed to [Filter] functions.
+//
+// In pgx/v5/tracelog, Message is one of: "Query", "Prepare", "BatchQuery",
+// "BatchClose", "CopyFrom", "Connect", "Acquire", or "Release".
 type Event struct {
 	Level   tracelog.LogLevel
 	Message string
@@ -83,10 +86,19 @@ func AcceptMinDuration(min time.Duration) Option {
 	})
 }
 
-// IgnoreSQLContains suppresses events whose "sql" contains any of substrs.
-// Events without a string "sql" field are not suppressed.
+// IgnoreSQLContains suppresses events whose "sql" contains any non-empty string
+// in substrs. Empty strings are ignored. Events without a string "sql" field
+// are not suppressed.
 func IgnoreSQLContains(substrs ...string) Option {
-	patterns := slices.Clone(substrs)
+	patterns := make([]string, 0, len(substrs))
+	for _, s := range substrs {
+		if s != "" {
+			patterns = append(patterns, s)
+		}
+	}
+	if len(patterns) == 0 {
+		return nil
+	}
 	return WithFilter(func(_ context.Context, event Event) bool {
 		sql, ok := event.Data["sql"].(string)
 		if !ok {

@@ -8,7 +8,7 @@ import (
 
 // defaultNameRegexp is the default regular expression used to extract the
 // operation name from a SQL query comment.
-var defaultNameRegexp = regexp.MustCompile(`^--\s+name:\s+(\w+)`)
+var defaultNameRegexp = regexp.MustCompile(`^\s*--\s+name:\s+(\w+)`)
 
 // Option configures a [Logger].
 type Option func(*config)
