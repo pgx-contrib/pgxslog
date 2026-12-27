@@ -26,7 +26,10 @@ go get github.com/pgx-contrib/pgxslog
 `duration` and `err` to `error`) with `WithSQL`, `WithQueryName`, and
 `WithCommandTag` enabled by default, while keeping sensitive or noisy fields
 (`WithArgs`, `WithPID`, `WithConnectionInfo`, `WithCaller`) off. Use
-`logger.WithGroup("db")` if you want nested attributes.
+`logger.WithGroup("db")` if you want nested attributes. Events below
+`slog.LevelDebug` (such as `tracelog.LogLevelTrace`) also include a
+`pgx_log_level` attribute. Exported helpers `ConvertSeverity`, `ConvertArgs`,
+and `ConvertAttr` expose the underlying conversions.
 
 ```go
 config, err := pgxpool.ParseConfig(os.Getenv("PGX_DATABASE_URL"))
@@ -81,7 +84,7 @@ Available field options:
 Additional configuration options:
 - `WithLogger(*slog.Logger)` — base logger (defaults to `slog.Default()`).
 - `WithLoggerFromContext(func(context.Context) *slog.Logger)` — per-call logger resolution (e.g., `ogenslog.GetLogger`).
-- `WithNameRegexp(*regexp.Regexp)` — custom SQL comment name extractor.
+- `WithNameRegexp(*regexp.Regexp)` — custom SQL comment name extractor (default ``^\s*--\s+name:\s+(\w+)``; `nil` is ignored).
 
 ### Filtering events
 
@@ -97,6 +100,11 @@ logger := pgxslog.New(
 Built-in filter options: `WithFilter`, `Accept`, `Ignore`, `AcceptEvent`,
 `IgnoreEvent`, `AcceptError`, `IgnoreError`, `AcceptMinDuration`,
 `IgnoreSQLContains`.
+
+`Event` carries `Level` (`tracelog.LogLevel`), `Message` (`string`), and
+`Data` (`map[string]any`). Valid event message names: `"Query"`, `"Prepare"`,
+`"BatchQuery"`, `"BatchClose"`, `"CopyFrom"`, `"Connect"`, `"Acquire"`,
+`"Release"`.
 
 ## Development
 
