@@ -29,7 +29,7 @@ go get github.com/pgx-contrib/pgxslog
 `logger.WithGroup("db")` if you want nested attributes. Events below
 `slog.LevelDebug` (such as `tracelog.LogLevelTrace`) also include a
 `pgx_log_level` attribute. Exported helpers `ConvertSeverity`, `ConvertArgs`,
-and `ConvertAttr` expose the underlying conversions.
+`ConvertError`, and `ConvertAttr` expose the underlying conversions.
 
 ```go
 config, err := pgxpool.ParseConfig(os.Getenv("PGX_DATABASE_URL"))
@@ -84,22 +84,32 @@ Available field options:
 Additional configuration options:
 - `WithLogger(*slog.Logger)` — base logger (defaults to `slog.Default()`).
 - `WithLoggerFromContext(func(context.Context) *slog.Logger)` — per-call logger resolution (e.g., `ogenslog.GetLogger`).
-- `WithErrorAttr(func(error) slog.Attr)` — how an error is logged (defaults to the error itself, under `error`; a zero `slog.Attr` omits it).
+- `WithErrorAttr(func(error) slog.Attr)` — how an error is logged (defaults to `ConvertError`: a PostgreSQL error without its message, any other as it is; a zero `slog.Attr` omits it).
 - `WithNameRegexp(*regexp.Regexp)` — custom SQL comment name extractor (default ``^\s*--\s+name:\s+(\w+)``; `nil` is ignored).
 
-### Keeping arguments out of errors
+### Errors
 
-The text of an error may quote the arguments of its query, even with `WithArgs`
-off. Use `WithErrorAttr` to log only what is safe, such as the SQLSTATE:
+An error is logged as a group. The message of a PostgreSQL error may quote a
+value of the query, even with `WithArgs` off, so its group has the SQLSTATE and
+the names it is about, if any, and not the message:
+
+```json
+"error": {"code": "23514", "table_name": "orders", "constraint_name": "orders_total_check"}
+```
+
+Any other error has its message, which includes pgx's own: one about an argument
+it cannot encode may quote it.
+
+```json
+"error": {"message": "context canceled"}
+```
+
+Use `WithErrorAttr` to log more, or less. This logs every error in full:
 
 ```go
 logger := pgxslog.New(
     pgxslog.WithErrorAttr(func(err error) slog.Attr {
-        var pgErr *pgconn.PgError
-        if errors.As(err, &pgErr) {
-            return slog.String("sqlstate", pgErr.Code)
-        }
-        return slog.String("error_type", fmt.Sprintf("%T", err))
+        return slog.Any("error", err)
     }),
 )
 ```

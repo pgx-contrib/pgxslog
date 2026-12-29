@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/tracelog"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -159,6 +160,27 @@ var _ = Describe("pgxslog unit tests", func() {
 			Entry("acronym prefix", "SQLQuery", "sql_query"),
 			Entry("acronym suffix", "querySQL", "query_sql"),
 		)
+	})
+
+	// -----------------------------------------------------------------------
+	Describe("ConvertError()", func() {
+		DescribeTable("converts a PostgreSQL error to its SQLSTATE and the names it is about, without its text",
+			func(pgErr *pgconn.PgError, attrs ...any) {
+				pgErr.Message, pgErr.Detail, pgErr.Where = "SECRET", "SECRET", "SECRET"
+				Expect(pgxslog.ConvertError(fmt.Errorf("query: %w", pgErr))).To(Equal(slog.Group("error", attrs...)))
+			},
+			Entry("no name", &pgconn.PgError{Code: "22P02"}, slog.String("code", "22P02")),
+			Entry("a column", &pgconn.PgError{Code: "23502", TableName: "orders", ColumnName: "total"}, slog.String("code", "23502"), slog.String("table_name", "orders"), slog.String("column_name", "total")),
+			Entry("a constraint", &pgconn.PgError{Code: "23514", TableName: "orders", ConstraintName: "orders_total_check"}, slog.String("code", "23514"), slog.String("table_name", "orders"), slog.String("constraint_name", "orders_total_check")),
+		)
+
+		It("converts any other error to its message", func() {
+			Expect(pgxslog.ConvertError(errors.New("boom"))).To(Equal(slog.Group("error", slog.String("message", "boom"))))
+		})
+
+		It("converts no error to a zero attribute", func() {
+			Expect(pgxslog.ConvertError(nil)).To(Equal(slog.Attr{}))
+		})
 	})
 
 	// -----------------------------------------------------------------------
@@ -386,11 +408,18 @@ var _ = Describe("pgxslog unit tests", func() {
 				Expect(findAttr(handler.records[0], "sql")).NotTo(BeNil())
 			})
 
-			It("logs the error as it is when the function is nil", func() {
+			It("logs a PostgreSQL error by its SQLSTATE by default", func() {
+				data["err"] = &pgconn.PgError{Code: "22P02", Message: "invalid input: SECRET"}
+				logger.Log(context.Background(), tracelog.LogLevelError, "Query", data)
+
+				Expect(findAttr(handler.records[0], "error").Value.Group()).To(Equal([]slog.Attr{slog.String("code", "22P02")}))
+			})
+
+			It("restores the default when the function is nil", func() {
 				logger := pgxslog.New(pgxslog.WithLogger(slogger), pgxslog.WithErrorAttr(nil))
 				logger.Log(context.Background(), tracelog.LogLevelError, "Query", data)
 
-				Expect(findAttr(handler.records[0], "error").Value.Any()).To(MatchError("cannot encode SECRET"))
+				Expect(findAttr(handler.records[0], "error").Value.Group()).To(Equal([]slog.Attr{slog.String("message", "cannot encode SECRET")}))
 			})
 		})
 
@@ -672,7 +701,7 @@ var _ = Describe("pgxslog unit tests", func() {
 			Expect(json.Unmarshal(buf.Bytes(), &payload)).To(Succeed())
 			Expect(payload["time"]).To(BeAssignableToTypeOf(""))
 			Expect(payload["duration"]).To(BeNumerically("==", int64(1500*time.Microsecond)))
-			Expect(payload["error"]).To(Equal("boom"))
+			Expect(payload["error"]).To(Equal(map[string]any{"message": "boom"}))
 		})
 
 		It("nests attributes under a group when passed logger.WithGroup(\"db\")", func() {

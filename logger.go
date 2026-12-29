@@ -4,6 +4,7 @@ package pgxslog
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"reflect"
 	"runtime"
@@ -12,6 +13,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/tracelog"
 )
 
@@ -237,9 +239,39 @@ func ConvertArgs(args []any) []any {
 	return vc
 }
 
+// ConvertError converts an error to an "error" group. The message of a
+// [pgconn.PgError] may quote a value of the query, so its group has the SQLSTATE,
+// as "code", and the "table_name", the "column_name" and the "constraint_name" it
+// is about, if any. The group of any other error has its "message". A nil error is
+// converted to a zero [slog.Attr].
+func ConvertError(err error) slog.Attr {
+	if err == nil {
+		return slog.Attr{}
+	}
+
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		return slog.Group("error", slog.String("message", err.Error()))
+	}
+
+	attrs := []any{slog.String("code", pgErr.Code)}
+	if pgErr.TableName != "" {
+		attrs = append(attrs, slog.String("table_name", pgErr.TableName))
+	}
+	if pgErr.ColumnName != "" {
+		attrs = append(attrs, slog.String("column_name", pgErr.ColumnName))
+	}
+	if pgErr.ConstraintName != "" {
+		attrs = append(attrs, slog.String("constraint_name", pgErr.ConstraintName))
+	}
+
+	return slog.Group("error", attrs...)
+}
+
 // ConvertAttr converts the key and value to a snake_case [slog.Attr].
 // pgx's "time" key is mapped to "duration" to avoid colliding with slog's
-// top-level "time" timestamp key, and "err" is mapped to "error".
+// top-level "time" timestamp key, and "err" is mapped to "error",
+// as [ConvertError] converts it.
 func ConvertAttr(key string, value any) slog.Attr {
 	switch key {
 	case "time":
@@ -248,6 +280,9 @@ func ConvertAttr(key string, value any) slog.Attr {
 		}
 		return slog.Any("duration", value)
 	case "err":
+		if err, ok := value.(error); ok {
+			return ConvertError(err)
+		}
 		return slog.Any("error", value)
 	case "sql", "args", "name", "pid", "host", "port", "database":
 		return slog.Any(key, value)
