@@ -89,16 +89,20 @@ Additional configuration options:
 
 ### Errors
 
-The message of a PostgreSQL error may quote a value of the query, even with
-`WithArgs` off, so such an error is logged by its SQLSTATE, and the table, the
-column and the constraint it is about, if any:
+An error is logged as a group. The message of a PostgreSQL error may quote a
+value of the query, even with `WithArgs` off, so its group has the SQLSTATE and
+the names it is about, if any, and not the message:
 
 ```json
-"error": "SQLSTATE 23514 (table orders, constraint orders_total_check)"
+"error": {"code": "23514", "table_name": "orders", "constraint_name": "orders_total_check"}
 ```
 
-Any other error is logged as it is, which includes pgx's own: one about an
-argument it cannot encode may quote it.
+Any other error has its message, which includes pgx's own: one about an argument
+it cannot encode may quote it.
+
+```json
+"error": {"message": "context canceled"}
+```
 
 Use `WithErrorAttr` to log more, or less. This logs every error in full:
 
