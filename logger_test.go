@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"regexp"
 	"runtime"
@@ -354,6 +355,42 @@ var _ = Describe("pgxslog unit tests", func() {
 				argsAttr := findAttr(handler.records[0], "args")
 				Expect(argsAttr).NotTo(BeNil())
 				Expect(argsAttr.Value.Any()).To(Equal([]any{99, "hello"}))
+			})
+		})
+
+		Describe("WithErrorAttr", func() {
+			var data map[string]any
+
+			BeforeEach(func() {
+				data = map[string]any{"sql": "SELECT $1", "err": errors.New("cannot encode SECRET")}
+			})
+
+			It("logs the attribute in place of the error", func() {
+				logger := pgxslog.New(pgxslog.WithLogger(slogger), pgxslog.WithErrorAttr(func(err error) slog.Attr {
+					return slog.String("error_type", fmt.Sprintf("%T", err))
+				}))
+				logger.Log(context.Background(), tracelog.LogLevelError, "Query", data)
+
+				Expect(handler.records).To(HaveLen(1))
+				Expect(findAttr(handler.records[0], "error")).To(BeNil())
+				Expect(findAttr(handler.records[0], "error_type").Value.String()).To(Equal("*errors.errorString"))
+				Expect(findAttr(handler.records[0], "sql")).NotTo(BeNil())
+			})
+
+			It("omits the error when the attribute is zero", func() {
+				logger := pgxslog.New(pgxslog.WithLogger(slogger), pgxslog.WithErrorAttr(func(error) slog.Attr { return slog.Attr{} }))
+				logger.Log(context.Background(), tracelog.LogLevelError, "Query", data)
+
+				Expect(handler.records).To(HaveLen(1))
+				Expect(handler.records[0].NumAttrs()).To(Equal(1))
+				Expect(findAttr(handler.records[0], "sql")).NotTo(BeNil())
+			})
+
+			It("logs the error as it is when the function is nil", func() {
+				logger := pgxslog.New(pgxslog.WithLogger(slogger), pgxslog.WithErrorAttr(nil))
+				logger.Log(context.Background(), tracelog.LogLevelError, "Query", data)
+
+				Expect(findAttr(handler.records[0], "error").Value.Any()).To(MatchError("cannot encode SECRET"))
 			})
 		})
 

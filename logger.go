@@ -119,6 +119,13 @@ func (x *Logger) Log(ctx context.Context, severity tracelog.LogLevel, message st
 				if !cfg.withCommandTag {
 					continue
 				}
+			case "err":
+				if err, ok := v.(error); ok && cfg.errorAttr != nil {
+					if attr := cfg.errorAttr(err); !attr.Equal(slog.Attr{}) {
+						attrs = append(attrs, attr)
+					}
+					continue
+				}
 			case "pid":
 				if !cfg.withPID {
 					continue
