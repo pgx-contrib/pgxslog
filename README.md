@@ -84,7 +84,25 @@ Available field options:
 Additional configuration options:
 - `WithLogger(*slog.Logger)` — base logger (defaults to `slog.Default()`).
 - `WithLoggerFromContext(func(context.Context) *slog.Logger)` — per-call logger resolution (e.g., `ogenslog.GetLogger`).
+- `WithErrorAttr(func(error) slog.Attr)` — how an error is logged (defaults to the error itself, under `error`; a zero `slog.Attr` omits it).
 - `WithNameRegexp(*regexp.Regexp)` — custom SQL comment name extractor (default ``^\s*--\s+name:\s+(\w+)``; `nil` is ignored).
+
+### Keeping arguments out of errors
+
+The text of an error may quote the arguments of its query, even with `WithArgs`
+off. Use `WithErrorAttr` to log only what is safe, such as the SQLSTATE:
+
+```go
+logger := pgxslog.New(
+    pgxslog.WithErrorAttr(func(err error) slog.Attr {
+        var pgErr *pgconn.PgError
+        if errors.As(err, &pgErr) {
+            return slog.String("sqlstate", pgErr.Code)
+        }
+        return slog.String("error_type", fmt.Sprintf("%T", err))
+    }),
+)
+```
 
 ### Filtering events
 
