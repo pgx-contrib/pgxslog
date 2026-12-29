@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/tracelog"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -159,6 +160,19 @@ var _ = Describe("pgxslog unit tests", func() {
 			Entry("acronym prefix", "SQLQuery", "sql_query"),
 			Entry("acronym suffix", "querySQL", "query_sql"),
 		)
+	})
+
+	// -----------------------------------------------------------------------
+	Describe("ConvertError()", func() {
+		It("logs a PostgreSQL error by its SQLSTATE alone", func() {
+			err := fmt.Errorf("query: %w", &pgconn.PgError{Code: "22P02", Message: "invalid input: SECRET"})
+			Expect(pgxslog.ConvertError(err)).To(Equal(slog.String("error", "SQLSTATE 22P02")))
+		})
+
+		It("logs any other error as it is", func() {
+			err := errors.New("boom")
+			Expect(pgxslog.ConvertError(err)).To(Equal(slog.Any("error", err)))
+		})
 	})
 
 	// -----------------------------------------------------------------------
@@ -386,7 +400,14 @@ var _ = Describe("pgxslog unit tests", func() {
 				Expect(findAttr(handler.records[0], "sql")).NotTo(BeNil())
 			})
 
-			It("logs the error as it is when the function is nil", func() {
+			It("logs a PostgreSQL error by its SQLSTATE by default", func() {
+				data["err"] = &pgconn.PgError{Code: "22P02", Message: "invalid input: SECRET"}
+				logger.Log(context.Background(), tracelog.LogLevelError, "Query", data)
+
+				Expect(findAttr(handler.records[0], "error").Value.String()).To(Equal("SQLSTATE 22P02"))
+			})
+
+			It("restores the default when the function is nil", func() {
 				logger := pgxslog.New(pgxslog.WithLogger(slogger), pgxslog.WithErrorAttr(nil))
 				logger.Log(context.Background(), tracelog.LogLevelError, "Query", data)
 

@@ -76,10 +76,9 @@ func WithNameRegexp(re *regexp.Regexp) Option {
 }
 
 // WithErrorAttr sets the function that converts the error of an event to the
-// attribute it is logged as. By default an error is logged as it is, under
-// "error". The text of an error may quote the arguments of its query, even when
-// [WithArgs] is disabled: use fn to log less of it. When fn returns a zero
-// [slog.Attr], the error is not logged. Passing nil restores the default.
+// attribute it is logged as, in place of [ConvertError], which logs a PostgreSQL
+// error by its SQLSTATE alone. When fn returns a zero [slog.Attr], the error is
+// not logged. Passing nil restores the default.
 func WithErrorAttr(fn func(err error) slog.Attr) Option {
 	return func(c *config) {
 		c.errorAttr = fn
