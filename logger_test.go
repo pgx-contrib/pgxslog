@@ -164,10 +164,15 @@ var _ = Describe("pgxslog unit tests", func() {
 
 	// -----------------------------------------------------------------------
 	Describe("ConvertError()", func() {
-		It("logs a PostgreSQL error by its SQLSTATE alone", func() {
-			err := fmt.Errorf("query: %w", &pgconn.PgError{Code: "22P02", Message: "invalid input: SECRET"})
-			Expect(pgxslog.ConvertError(err)).To(Equal(slog.String("error", "SQLSTATE 22P02")))
-		})
+		DescribeTable("converts a PostgreSQL error to its SQLSTATE and the names it is about, without its text",
+			func(pgErr *pgconn.PgError, expected string) {
+				pgErr.Message, pgErr.Detail, pgErr.Where = "SECRET", "SECRET", "SECRET"
+				Expect(pgxslog.ConvertError(fmt.Errorf("query: %w", pgErr))).To(Equal(slog.String("error", expected)))
+			},
+			Entry("no name", &pgconn.PgError{Code: "22P02"}, "SQLSTATE 22P02"),
+			Entry("a column", &pgconn.PgError{Code: "23502", TableName: "orders", ColumnName: "total"}, "SQLSTATE 23502 (table orders, column total)"),
+			Entry("a constraint", &pgconn.PgError{Code: "23514", TableName: "orders", ConstraintName: "orders_total_check"}, "SQLSTATE 23514 (table orders, constraint orders_total_check)"),
+		)
 
 		It("logs any other error as it is", func() {
 			err := errors.New("boom")

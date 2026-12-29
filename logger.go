@@ -241,14 +241,32 @@ func ConvertArgs(args []any) []any {
 
 // ConvertError converts an error to an "error" attribute. The message of a
 // [pgconn.PgError] may quote a value of the query, so it is converted to its
-// SQLSTATE alone. Any other error is kept as it is.
+// SQLSTATE, and the table, the column and the constraint it is about, if any:
+// "SQLSTATE 23514 (table orders, constraint orders_total_check)". Any other error
+// is kept as it is.
 func ConvertError(err error) slog.Attr {
 	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) {
-		return slog.String("error", "SQLSTATE "+pgErr.Code)
+	if !errors.As(err, &pgErr) {
+		return slog.Any("error", err)
 	}
 
-	return slog.Any("error", err)
+	var names []string
+	if pgErr.TableName != "" {
+		names = append(names, "table "+pgErr.TableName)
+	}
+	if pgErr.ColumnName != "" {
+		names = append(names, "column "+pgErr.ColumnName)
+	}
+	if pgErr.ConstraintName != "" {
+		names = append(names, "constraint "+pgErr.ConstraintName)
+	}
+
+	text := "SQLSTATE " + pgErr.Code
+	if len(names) > 0 {
+		text += " (" + strings.Join(names, ", ") + ")"
+	}
+
+	return slog.String("error", text)
 }
 
 // ConvertAttr converts the key and value to a snake_case [slog.Attr].

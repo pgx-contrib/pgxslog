@@ -84,15 +84,21 @@ Available field options:
 Additional configuration options:
 - `WithLogger(*slog.Logger)` — base logger (defaults to `slog.Default()`).
 - `WithLoggerFromContext(func(context.Context) *slog.Logger)` — per-call logger resolution (e.g., `ogenslog.GetLogger`).
-- `WithErrorAttr(func(error) slog.Attr)` — how an error is logged (defaults to `ConvertError`: a PostgreSQL error by its SQLSTATE, any other as it is; a zero `slog.Attr` omits it).
+- `WithErrorAttr(func(error) slog.Attr)` — how an error is logged (defaults to `ConvertError`: a PostgreSQL error without its message, any other as it is; a zero `slog.Attr` omits it).
 - `WithNameRegexp(*regexp.Regexp)` — custom SQL comment name extractor (default ``^\s*--\s+name:\s+(\w+)``; `nil` is ignored).
 
 ### Errors
 
 The message of a PostgreSQL error may quote a value of the query, even with
-`WithArgs` off, so such an error is logged by its SQLSTATE alone:
-`"error": "SQLSTATE 22P02"`. Any other error is logged as it is, which includes
-pgx's own: one about an argument it cannot encode may quote it.
+`WithArgs` off, so such an error is logged by its SQLSTATE, and the table, the
+column and the constraint it is about, if any:
+
+```json
+"error": "SQLSTATE 23514 (table orders, constraint orders_total_check)"
+```
+
+Any other error is logged as it is, which includes pgx's own: one about an
+argument it cannot encode may quote it.
 
 Use `WithErrorAttr` to log more, or less. This logs every error in full:
 
